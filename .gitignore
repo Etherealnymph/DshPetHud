@@ -1,0 +1,7 @@
+PetHud.exe
+hud.log
+config.local.json
+bridge/*.log
+bin/
+obj/
+.vs/

@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "petFolder": "",
+  "titleHint": "",
+  "anchorX": 0.5,
+  "anchorY": 0.95,
+  "offsetX": 5,
+  "offsetY": -7,
+  "scale": 0.96,
+  "below": true,
+  "hideWhenIdle": false,
+  "dshPort": 3080,
+  "autostart": false,
+  "showButton": true,
+  "buttonRight": true,
+  "buttonAnchorY": 0.88,
+  "buttonOffsetX": -96,
+  "buttonScale": 1,
+  "dshLauncher": ""
+}
