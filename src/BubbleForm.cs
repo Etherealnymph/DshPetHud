@@ -13,24 +13,21 @@ namespace DshPetHud
     /// </summary>
     internal sealed class BubbleForm : Form
     {
-        private const int MAX_OPTIONS = 8;
-
         private sealed class Row
         {
-            public int Kind;          // 0=指标 1=问题 2=选项 3=更多 4=填空
+            public int Kind;          // 0=指标 5=操作
             public string Label = "";
             public string Value = "";
-            public string Badge = "";
             public int Index;
             public Color Dot = Color.White;
             public float Height;
             public float GapBefore;
         }
 
-        private readonly Config _cfg;
+        private Config _cfg;
         private HudState _state;
         private HudState _demo;
-        private long _demoUntil;
+        private int _demoUntil;
 
         private IntPtr _petHwnd = IntPtr.Zero;
         private Native.RECT _petRect;
@@ -40,16 +37,15 @@ namespace DshPetHud
         private float _opacity;
         private float _targetOpacity;
         private float _pulse;
-        private long _flashUntil;
-        private long _lastPaintTick;
-
-        private string _paintKey = "";
-        private int _lastW = -1;
+        private int _flashUntil;
+        private bool _flashing;
+        private bool _dirty = true, _moved = true;
+        private int _lastW = -1, _lastH, _lastX, _lastY;
         private bool _loggedPaint;
         private bool _interactive;
         private bool _hover;
 
-        private Font _fLabel, _fNumber, _fPending, _fHeader, _fSmall;
+        private Font _fLabel, _fNumber, _fPending;
         private float _fontsForScale = -1f;
 
         public event Action OpenDshRequested;
@@ -80,30 +76,59 @@ namespace DshPetHud
         }
 
         // ------------------------------------------------------------ public API
+        public void ApplyConfig(Config cfg)
+        {
+            _cfg = cfg;
+            _dirty = _moved = true;
+        }
+
+        private static bool Approval(HudState state)
+        {
+            return state.ApprovalFirst;
+        }
+
         public void SetState(HudState st)
         {
             if (st == null) return;
-            bool wasPending = _state != null && _state.PendingTotal > 0;
+            HudState before = _state;
+            if (ReferenceEquals(before, st)) return;
             _state = st;
-            if (!wasPending && st.PendingTotal > 0) _flashUntil = Environment.TickCount + 2400;
+            if (before == null || before.Valid != st.Valid || before.Online != st.Online ||
+                before.Sessions != st.Sessions || before.Running != st.Running ||
+                before.PendingTotal != st.PendingTotal || before.Notice != st.Notice ||
+                Approval(before) != Approval(st))
+                _dirty = true;
+            if ((before == null || before.PendingTotal == 0) && st.PendingTotal > 0)
+                Flash();
+        }
+
+        private void Flash()
+        {
+            _flashUntil = unchecked(Environment.TickCount + 2400);
+            _flashing = true;
+            _dirty = true;
         }
 
         public void SetDemo(HudState demo, int milliseconds)
         {
             _demo = demo;
-            _demoUntil = Environment.TickCount + milliseconds;
-            _flashUntil = Environment.TickCount + 2400;
+            _demoUntil = unchecked(Environment.TickCount + milliseconds);
+            Flash();
         }
 
         public void SetPetWindow(IntPtr hwnd, Native.RECT rect, bool found)
         {
+            if (hwnd == _petHwnd && found == _hasPet && rect.Left == _petRect.Left
+                && rect.Top == _petRect.Top && rect.Right == _petRect.Right
+                && rect.Bottom == _petRect.Bottom && !_dirty) return;
+            _moved = true;
             _petHwnd = hwnd;
             _petRect = rect;
             _hasPet = found;
             if (found)
             {
                 uint dpi = Native.GetDpiForWindow(hwnd);
-                if (dpi >= 72 && dpi <= 480) _dpi = (int)dpi;
+                if (dpi >= 72 && dpi <= 480 && dpi != _dpi) { _dpi = (int)dpi; _dirty = true; }
             }
         }
 
@@ -114,7 +139,12 @@ namespace DshPetHud
 
         public HudState EffectiveState()
         {
-            if (_demo != null && Environment.TickCount < _demoUntil) return _demo;
+            if (_demo != null)
+            {
+                if (unchecked(_demoUntil - Environment.TickCount) > 0) return _demo;
+                _demo = null;
+                _dirty = true;
+            }
             return _state;
         }
 
@@ -132,7 +162,7 @@ namespace DshPetHud
 
         private float SFactor
         {
-            get { return (float)(_cfg.Scale * (_dpi / 96.0)); }
+            get { return (float)(_cfg.Scale * (_dpi / 96.0) * _cfg.TextSize / 14.0); }
         }
 
         // ------------------------------------------------------------ interaction
@@ -173,7 +203,7 @@ namespace DshPetHud
                 if (!_hover)
                 {
                     _hover = true;
-                    _paintKey = "";
+                    _dirty = true;
                 }
             }
             else if (m.Msg == WM_MOUSELEAVE)
@@ -181,7 +211,7 @@ namespace DshPetHud
                 if (_hover)
                 {
                     _hover = false;
-                    _paintKey = "";
+                    _dirty = true;
                 }
             }
             base.WndProc(ref m);
@@ -190,91 +220,49 @@ namespace DshPetHud
         // ------------------------------------------------------------ painting
         public void Repaint()
         {
+            if (IsDisposed || !IsHandleCreated) return;
             HudState st = EffectiveState();
             bool hasData = st != null && st.Valid;
-
-            if (!_hasPet || IsDisposed)
+            float target = _hasPet ? _targetOpacity : 0f;
+            if (!hasData) target *= 0.45f;
+            if (_cfg.HideWhenIdle && hasData && st.PendingTotal == 0 && st.Running == 0
+                && _demo == null && String.IsNullOrEmpty(st.Notice)) target = 0f;
+            if (_opacity != target)
             {
-                if (_opacity > 0.01f) _opacity = 0f;
-                if (_lastW >= 0) { _lastW = -1; PaintLayer(null); }
+                _opacity += (target - _opacity) * 0.35f;
+                if (!_hasPet || Math.Abs(target - _opacity) < 0.01f) _opacity = target;
+                _dirty = true;
+            }
+            if (_opacity < 0.02f || !_hasPet)
+            {
+                if (_lastW >= 0) { _lastW = -1; HideLayer(); }
                 return;
             }
-
-            float target = _targetOpacity;
-            if (!hasData) target = 0.45f;
-            if (_cfg.HideWhenIdle && hasData && st.PendingTotal == 0 && st.Running == 0 && _demo == null)
-                target = 0f;
-
-            _opacity += (target - _opacity) * 0.35f;
-            if (Math.Abs(target - _opacity) < 0.01f) _opacity = target;
-            if (_opacity < 0.02f) { if (_lastW >= 0) { _lastW = -1; PaintLayer(null); } return; }
-
-            bool pending = hasData && st.PendingTotal > 0;
-            SetInteractive(true);   // 任何时候都点得到（点了切到 DSH 网页）
-
-            if (pending)
+            if (_flashing)
             {
-                double phase = (Environment.TickCount % 1600) / 1600.0;
-                _pulse = (float)(0.5 + 0.5 * Math.Sin(phase * Math.PI * 2));
+                int remaining = unchecked(_flashUntil - Environment.TickCount);
+                _flashing = remaining > 0 && hasData && st.PendingTotal > 0;
+                _pulse = _flashing ? (float)(0.5 - 0.5 * Math.Cos(remaining * Math.PI / 600)) : 0f;
+                _dirty = true;
             }
-            else
+            if (!_dirty && _lastW >= 0)
             {
-                _pulse = 0f;
-            }
-            if (Environment.TickCount < _flashUntil) _pulse = Math.Max(_pulse, 0.85f);
-
-            bool animating = Math.Abs(_targetOpacity - _opacity) > 0.01f || pending || Environment.TickCount < _flashUntil;
-            string key = BuildKey(st);
-            long now = Environment.TickCount;
-            if (!animating && key == _paintKey && now - _lastPaintTick < 400) return;
-            _paintKey = key;
-            _lastPaintTick = now;
-
-            PaintLayer(st);
-        }
-
-        private string BuildKey(HudState st)
-        {
-            System.Text.StringBuilder sb = new System.Text.StringBuilder();
-            sb.Append(st == null || !st.Valid ? "none" : "ok");
-            if (st != null && st.Valid)
-            {
-                sb.Append('|').Append(st.Sessions).Append('|').Append(st.Running).Append('|').Append(st.PendingTotal)
-                  .Append('|').Append(st.Online ? '1' : '0').Append('|').Append(st.Notice);
-                if (st.Pending.Count > 0)
+                if (_moved)
                 {
-                    PendingItem p = st.Pending[0];
-                    sb.Append('|').Append(p.Kind).Append('|').Append(p.Header).Append('|').Append(p.Question)
-                      .Append('|').Append(p.OptionCount).Append('|').Append(p.QuestionCount);
-                    for (int i = 0; i < p.Options.Count && i < MAX_OPTIONS; i++) sb.Append('|').Append(p.Options[i]);
+                    Point pos = PositionFor(_lastW, _lastH);
+                    if (pos.X != _lastX || pos.Y != _lastY)
+                    {
+                        if (!Native.SetWindowPos(Handle, IntPtr.Zero, pos.X, pos.Y, 0, 0,
+                            Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOZORDER)) return;
+                        _lastX = pos.X;
+                        _lastY = pos.Y;
+                    }
+                    _moved = false;
                 }
+                return;
             }
-            sb.Append('|').Append(_petRect.Left).Append(',').Append(_petRect.Top).Append(',')
-              .Append(_petRect.Right).Append(',').Append(_petRect.Bottom)
-              .Append('|').Append(_cfg.Scale).Append('|').Append(_dpi)
-              .Append('|').Append(_cfg.AnchorX).Append(',').Append(_cfg.AnchorY)
-              .Append(',').Append(_cfg.OffsetX).Append(',').Append(_cfg.OffsetY)
-              .Append(_hover ? "h" : "-");
-            return sb.ToString();
-        }
-
-        private static string SafeHeader(PendingItem item)
-        {
-            if (item.Kind == "approval") return "权限审批";
-            return string.IsNullOrEmpty(item.Header) ? "提问" : item.Header;
-        }
-
-        private static string SafeQuestion(PendingItem item)
-        {
-            return (item.Question ?? "").Replace("\r", " ").Replace("\n", " ");
-        }
-
-        private static string BadgeText(PendingItem item)
-        {
-            if (item.Kind == "approval") return "去授权";
-            if (item.QuestionCount > 1) return item.QuestionCount + " 个问题";
-            if (item.OptionCount > 0) return item.OptionCount + " 选项";
-            return "去回答";
+            SetInteractive(true);
+            PaintLayer(st);
         }
 
         private List<Row> BuildRows(HudState st, float s, Graphics pg, TextFormatFlags mf)
@@ -283,7 +271,7 @@ namespace DshPetHud
             bool valid = st != null && st.Valid;
             bool pending = valid && st.PendingTotal > 0;
 
-            Color accent = Color.FromArgb(156, 194, 255);
+            Color accent = HudPalette.Accent(_cfg.Dark);
             Color okColor = valid && st.Running > 0 ? Color.FromArgb(96, 208, 244) : Color.FromArgb(120, 132, 158);
             Color warn = pending ? Color.FromArgb(132, 174, 255) : Color.FromArgb(130, 138, 160);
 
@@ -308,7 +296,7 @@ namespace DshPetHud
             // 只保留一个“切到网页”的按钮，问题/选项不再展开
             string label = st.PendingTotal > 1
                 ? "切到 DSH 网页处理（" + st.PendingTotal + " 项待办）"
-                : (st.Pending[0].Kind == "approval" ? "切到 DSH 网页去授权" : "切到 DSH 网页去回答");
+                : (Approval(st) ? "切到 DSH 网页去授权" : "切到 DSH 网页去回答");
             rows.Add(new Row
             {
                 Kind = 5,
@@ -399,6 +387,16 @@ namespace DshPetHud
             int w = (int)Math.Ceiling(width);
             int h = (int)Math.Ceiling(height);
 
+            Point position = PositionFor(w, h);
+            int left = position.X, top = position.Y;
+            bool below = _cfg.Below;
+
+            PaintBitmap(st, rows, w, h, s, padX, padY, tailH, radius, dotR,
+                pending, offline, left, top, df, mf, below);
+        }
+
+        private Point PositionFor(int w, int h)
+        {
             // ---- 锚点：尾巴尖落在“脑门”上
             float petW = _petRect.Right - _petRect.Left;
             float petH = _petRect.Bottom - _petRect.Top;
@@ -415,8 +413,7 @@ namespace DshPetHud
             if (top < screen.Top + 2) top = screen.Top + 2;
             if (top + h > screen.Bottom - 2) top = screen.Bottom - 2 - h;
 
-            PaintBitmap(st, rows, w, h, s, padX, padY, tailH, radius, dotR,
-                pending, offline, left, top, df, mf, below);
+            return new Point(left, top);
         }
 
         private void PaintBitmap(HudState st, List<Row> rows, int w, int h, float s, float padX, float padY,
@@ -469,12 +466,12 @@ namespace DshPetHud
             // ---- 主体
             using (GraphicsPath bodyPath = RoundRect(body, radius))
             using (LinearGradientBrush brush = new LinearGradientBrush(
-                new RectangleF(0, 0, w, h + 1), Color.FromArgb(247, 32, 38, 57), Color.FromArgb(244, 17, 21, 33), 90f))
+                new RectangleF(0, 0, w, h + 1), HudPalette.Tile(_cfg.Dark), HudPalette.Surface(_cfg.Dark), 90f))
             {
                 g.FillPath(brush, bodyPath);
             }
             using (GraphicsPath tail = TailPath(cx, bodyEdge, h, tailH, below))
-            using (SolidBrush tb = new SolidBrush(Color.FromArgb(244, 17, 21, 33)))
+            using (SolidBrush tb = new SolidBrush(HudPalette.Surface(_cfg.Dark)))
             {
                 g.FillPath(tb, tail);
             }
@@ -498,9 +495,9 @@ namespace DshPetHud
             }
 
             // ---- 逐行绘制
-            Color textMain = Color.FromArgb(240, 245, 255);
-            Color textMuted = Color.FromArgb(146, 158, 188);
-            Color textBody = Color.FromArgb(206, 214, 232);
+            Color textMain = HudPalette.Ink(_cfg.Dark);
+            Color textMuted = HudPalette.Muted(_cfg.Dark);
+            Color textBody = HudPalette.Ink(_cfg.Dark);
 
             float y = (below ? tailH : 0f) + padY;
             float contentLeft = padX;
@@ -551,7 +548,7 @@ namespace DshPetHud
                         string off = "离线";
                         Size os = TextRenderer.MeasureText(g, off, _fLabel, new Size(int.MaxValue, int.MaxValue), mf);
                         Rectangle orr = new Rectangle((int)(contentRight - os.Width), (int)y, os.Width + 2, (int)hRow);
-                        TextRenderer.DrawText(g, off, _fLabel, orr, Color.FromArgb(190, 120, 130, 150), df);
+                        TextRenderer.DrawText(g, off, _fLabel, orr, HudPalette.Muted(_cfg.Dark), df);
                     }
                     metricIndex = idx;
                     y += hRow;
@@ -576,10 +573,10 @@ namespace DshPetHud
                     float textX = pill.Left + Math.Max(8f * s, (pill.Width - ts.Width - 10f * s) / 2f);
                     TextRenderer.DrawText(g, r.Label, _fPending,
                         new Rectangle((int)textX, (int)y, ts.Width + 2, (int)hRow),
-                        Color.FromArgb(242, 247, 255), df);
+                        HudPalette.Ink(_cfg.Dark), df);
                     float ax2 = textX + ts.Width + 5f * s;
                     float midY = y + hRow / 2f;
-                    using (Pen pen = new Pen(Color.FromArgb(225, 156, 198, 255), 1.6f * s))
+                    using (Pen pen = new Pen(HudPalette.Accent(_cfg.Dark), 1.6f * s))
                     {
                         pen.StartCap = LineCap.Round;
                         pen.EndCap = LineCap.Round;
@@ -615,6 +612,12 @@ namespace DshPetHud
                 blend.SourceConstantAlpha = (byte)Math.Max(0, Math.Min(255, (int)(255 * _opacity)));
                 blend.AlphaFormat = Native.AC_SRC_ALPHA;
                 bool ok = Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+                if (ok)
+                {
+                    _lastW = w; _lastH = h;
+                    _lastX = screenLeft; _lastY = screenTop;
+                    _dirty = _moved = false;
+                }
                 if (!_loggedPaint)
                 {
                     _loggedPaint = true;
@@ -632,7 +635,6 @@ namespace DshPetHud
                 Native.ReleaseDC(IntPtr.Zero, screenDc);
                 bmp.Dispose();
             }
-            _lastW = w;
         }
 
         private void HideLayer()
@@ -672,8 +674,6 @@ namespace DshPetHud
             _fLabel = MakeFont(12.5f * s, FontStyle.Regular);
             _fNumber = MakeFont(14.5f * s, FontStyle.Bold);
             _fPending = MakeFont(12.5f * s, FontStyle.Regular);
-            _fHeader = MakeFont(12.5f * s, FontStyle.Bold);
-            _fSmall = MakeFont(11.5f * s, FontStyle.Regular);
             _fontsForScale = s;
         }
 
@@ -682,8 +682,6 @@ namespace DshPetHud
             if (_fLabel != null) { _fLabel.Dispose(); _fLabel = null; }
             if (_fNumber != null) { _fNumber.Dispose(); _fNumber = null; }
             if (_fPending != null) { _fPending.Dispose(); _fPending = null; }
-            if (_fHeader != null) { _fHeader.Dispose(); _fHeader = null; }
-            if (_fSmall != null) { _fSmall.Dispose(); _fSmall = null; }
         }
 
         private static Font MakeFont(float px, FontStyle style)

@@ -6,6 +6,10 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyProduct("DshPetHud")]
+
 namespace DshPetHud
 {
     internal sealed class HudApp : ApplicationContext
@@ -16,6 +20,10 @@ namespace DshPetHud
         public HudState LastState;
 
         private NotifyIcon _tray;
+        private Font _trayFont;
+        private int _lastRaised;
+        private bool _closing;
+        public bool Closing { get { return _closing; } }
         private SettingsForm _settings;
         private readonly PetWatcher _watcher = new PetWatcher();
         private System.Windows.Forms.Timer _tick;
@@ -36,13 +44,11 @@ namespace DshPetHud
         private int _startingUntil;
         private int _launchAt;
         private bool _launchPending;
-        private int _launchRetries;
 
         public HudApp()
         {
             Cfg = Config.Load();
-            Log.Write("start v1.0  exe=" + System.Windows.Forms.Application.ExecutablePath);
-            Log.Write("cfg=" + Config.FilePath + "  petFolder=" + Cfg.PetFolder + "  anchorY=" + Cfg.AnchorY);
+            Log.Write("DSH v1.1.0");
 
             Bubble = new BubbleForm(Cfg);
             Bubble.OpenDshRequested += delegate { OpenDshWindow(); };
@@ -55,14 +61,14 @@ namespace DshPetHud
             _button.SetVisibleTarget(true);
 
             BuildTray();
+            RefreshAppearance();
+            SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
+            SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
 
             string script = ResolveBridgeScript();
             Bridge = new BridgeClient();
             Bridge.StateArrived += OnStateArrived;
-            if (!Bridge.Start(script, Cfg.DshPort))
-            {
-                // 数据桥起不来也让 UI 活着，设置里能看到原因
-            }
+            Bridge.Start(script, Cfg.DshPort);
 
             _tick = new System.Windows.Forms.Timer();
             _tick.Interval = 60;
@@ -103,12 +109,11 @@ namespace DshPetHud
         private void BuildTray()
         {
             _tray = new NotifyIcon();
-            _tray.Icon = MakeTrayIcon();
+            _tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
             _tray.Text = "DSH 桌宠气泡";
             _tray.Visible = true;
 
             ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Font = new Font("Microsoft YaHei UI", 12.5f, GraphicsUnit.Pixel);
 
             ToolStripMenuItem showItem = new ToolStripMenuItem("显示气泡");
             showItem.Checked = true;
@@ -132,7 +137,7 @@ namespace DshPetHud
             ToolStripMenuItem openCfg = new ToolStripMenuItem("打开配置文件夹");
             openCfg.Click += delegate
             {
-                try { System.Diagnostics.Process.Start("explorer.exe", Config.Dir); } catch (Exception) { }
+                try { System.Diagnostics.Process.Start("explorer.exe", Path.GetDirectoryName(Config.FilePath)); } catch (Exception) { }
             };
             menu.Items.Add(openCfg);
 
@@ -145,44 +150,42 @@ namespace DshPetHud
             _tray.DoubleClick += delegate { OpenSettings(); };
         }
 
-        private static Icon MakeTrayIcon()
+        private void OnDisplayChanged(object sender, EventArgs e)
+        {
+            PostRefresh();
+        }
+
+        private void OnPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (Cfg.Theme == "system") PostRefresh();
+        }
+
+        private void PostRefresh()
         {
             try
             {
-                using (Bitmap bmp = new Bitmap(32, 32))
-                using (Graphics g = Graphics.FromImage(bmp))
-                {
-                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                    g.Clear(Color.Transparent);
-                    using (Brush fill = new SolidBrush(Color.FromArgb(255, 32, 40, 60)))
-                    using (Pen pen = new Pen(Color.FromArgb(255, 140, 180, 255), 1.6f))
-                    {
-                        System.Drawing.Drawing2D.GraphicsPath p = new System.Drawing.Drawing2D.GraphicsPath();
-                        p.AddArc(2, 3, 10, 10, 180, 90);
-                        p.AddArc(20, 3, 10, 10, 270, 90);
-                        p.AddArc(20, 13, 10, 10, 0, 90);
-                        p.AddArc(2, 13, 10, 10, 90, 90);
-                        p.CloseFigure();
-                        g.FillPath(fill, p);
-                        g.DrawPath(pen, p);
-                        using (Brush dot = new SolidBrush(Color.FromArgb(255, 255, 186, 110)))
-                        {
-                            g.FillEllipse(dot, 8, 8, 5, 5);
-                            g.FillEllipse(dot, 19, 8, 5, 5);
-                        }
-                        g.FillPolygon(fill, new Point[] { new Point(14, 22), new Point(22, 22), new Point(18, 29) });
-                        g.DrawLine(pen, 14, 22, 18, 29);
-                        g.DrawLine(pen, 18, 29, 22, 22);
-                        p.Dispose();
-                    }
-                    IntPtr h = bmp.GetHicon();
-                    return Icon.FromHandle(h);
-                }
+                if (!_closing && !Bubble.IsDisposed) Bubble.BeginInvoke((MethodInvoker)delegate {
+                    if (!_closing) RefreshAppearance();
+                });
             }
-            catch (Exception)
-            {
-                return SystemIcons.Application;
-            }
+            catch (InvalidOperationException) { }
+        }
+
+        public void RefreshAppearance()
+        {
+            if (_closing) return;
+            Cfg.RefreshTheme();
+            ContextMenuStrip menu = _tray.ContextMenuStrip;
+            Font previous = _trayFont;
+            _trayFont = new Font("Microsoft YaHei UI", Cfg.TextSize * 0.75f, GraphicsUnit.Point);
+            menu.Font = _trayFont;
+            if (previous != null) previous.Dispose();
+            menu.Renderer = new HudMenuRenderer(Cfg.Dark);
+            menu.BackColor = HudPalette.Surface(Cfg.Dark);
+            menu.ForeColor = HudPalette.Ink(Cfg.Dark);
+            foreach (ToolStripItem item in menu.Items) item.ForeColor = menu.ForeColor;
+            if (_settings != null && !_settings.IsDisposed) _settings.RefreshAppearance();
+            ApplyConfigLive();
         }
 
         // ------------------------------------------------------------ state
@@ -193,15 +196,17 @@ namespace DshPetHud
                 if (Bubble.IsDisposed) return;
                 Bubble.BeginInvoke((MethodInvoker)delegate
                 {
+                    bool same = Object.ReferenceEquals(LastState, st) && !_noticeShown;
                     LastState = st;
                     if (st.Valid)
                     {
                         _lastValidStateTick = Environment.TickCount;
                         _noticeShown = false;
                     }
+                    if (same) return;
                     Bubble.SetState(st);
                     UpdateTrayText();
-                    if (!_loggedFirstState)
+                    if (st.Valid && !_loggedFirstState)
                     {
                         _loggedFirstState = true;
                         Log.Write("state: first data ok, sessions=" + st.Sessions + " running=" + st.Running + " pending=" + st.PendingTotal);
@@ -220,7 +225,7 @@ namespace DshPetHud
             else
                 text = string.Format("对话 {0} · 进行 {1} · 待答 {2}", st.Sessions, st.Running, st.PendingTotal);
             if (text.Length > 60) text = text.Substring(0, 60);
-            try { _tray.Text = text; } catch (Exception) { }
+            try { if (_tray.Text != text) _tray.Text = text; } catch (Exception) { }
         }
 
         // ------------------------------------------------------------ tick
@@ -240,7 +245,10 @@ namespace DshPetHud
                 }
 
                 bool dshFresh = LastState != null && LastState.Valid;
-                bool dshAlive = (dshFresh && LastState.Online) || DshProcess.Running();
+                bool dshAlive = (dshFresh && LastState.Online)
+                    || ((_launchPending || (_hasWindow && Cfg.ShowButton)) && DshProcess.CachedRunning());
+                int interval = _hasWindow ? 60 : 250;
+                if (_tick.Interval != interval) _tick.Interval = interval;
 
                 // 跟着桌宠走：桌宠窗口消失 15 秒就退出（DSH 开没开不影响）
                 if (_hasWindow) { _petSeen = true; _petGoneSince = 0; }
@@ -258,7 +266,7 @@ namespace DshPetHud
                 // DSH 冷启动要十几秒，抢跑反而会报 EPERM）
                 if (_launchPending)
                 {
-                    bool up = DshProcess.Running() || (LastState != null && LastState.Valid && LastState.Online);
+                    bool up = dshAlive;
                     if (up)
                     {
                         _launchPending = false;
@@ -273,7 +281,12 @@ namespace DshPetHud
                 }
 
                 Bubble.SetPetWindow(_hwnd, _rect, _hasWindow && _bubbleEnabled);
-                Bubble.RaiseZOrder();
+                if (_hasWindow && unchecked((uint)(Environment.TickCount - _lastRaised)) >= 550)
+                {
+                    _lastRaised = Environment.TickCount;
+                    if (_bubbleEnabled) Bubble.RaiseZOrder();
+                    if (Cfg.ShowButton) _button.RaiseZOrder();
+                }
                 UpdateButton(dshAlive);
                 Bubble.Repaint();
 
@@ -293,7 +306,6 @@ namespace DshPetHud
             _button.SetPetWindow(_hwnd, _rect, show);
             _button.SetState(online, Environment.TickCount < _startingUntil);
             _button.SetVisibleTarget(show);
-            _button.RaiseZOrder();
             _button.Repaint();
         }
 
@@ -340,7 +352,7 @@ namespace DshPetHud
                 string bat = Cfg.DshLauncher;
                 if (string.IsNullOrEmpty(bat) || !System.IO.File.Exists(bat))
                 {
-                    Log.Write("launcher: missing " + bat);
+                    Bubble.SetDemo(HudState.NoticeState("请先在设置中选择启动脚本"), 5000);
                     return;
                 }
                 // 和“在资源管理器里双击这个 bat”完全等价（ShellExecute）
@@ -402,7 +414,7 @@ namespace DshPetHud
             if (w != null)
             {
                 if (!_hasWindow || _hwnd != w.Handle)
-                    Log.Write("pet: found " + w.Describe() + " pid=" + w.Pid + " exe=" + w.ExePath);
+                    Log.Write("pet: found");
                 _hwnd = w.Handle;
                 _rect = w.Rect;
                 _hasWindow = true;
@@ -410,7 +422,7 @@ namespace DshPetHud
             }
             else
             {
-                if (_hasWindow) Log.Write("pet: window lost (folder=" + Cfg.PetFolder + ", hint=" + Cfg.TitleHint + ")");
+                if (_hasWindow) Log.Write("pet: window lost");
                 if (_hwnd != IntPtr.Zero && !Native.IsWindow(_hwnd)) _hwnd = IntPtr.Zero;
                 _hasWindow = false;
             }
@@ -474,25 +486,26 @@ namespace DshPetHud
 
         public void ApplyConfigLive()
         {
-            // Config 是同一个对象，气泡每次重绘都会读到新值
-            Redetect();
+            Bubble.ApplyConfig(Cfg);
+            _button.ApplyConfig(Cfg);
         }
 
-        public void ApplyAutoStart()
+        public bool ApplyAutoStart()
         {
             try
             {
                 string exe = Process.GetCurrentProcess().MainModule.FileName;
                 RegistryKey key = Registry.CurrentUser.OpenSubKey(
                     @"Software\Microsoft\Windows\CurrentVersion\Run", true);
-                if (key == null) return;
+                if (key == null) return false;
                 if (Cfg.AutoStart)
                     key.SetValue("DshPetHud", "\"" + exe + "\"");
                 else
                     key.DeleteValue("DshPetHud", false);
                 key.Close();
+                return true;
             }
-            catch (Exception) { }
+            catch (Exception) { return false; }
         }
 
         public void OpenSettings()
@@ -515,9 +528,16 @@ namespace DshPetHud
 
         protected override void ExitThreadCore()
         {
-            try { if (_tick != null) _tick.Stop(); } catch (Exception) { }
+            _closing = true;
+            if (_tray != null) _tray.Visible = false;
+            SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
+            SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
+            if (_tick != null) { _tick.Stop(); _tick.Dispose(); }
+            if (_settings != null && !_settings.IsDisposed) _settings.Close();
+            if (_tray.ContextMenuStrip != null) _tray.ContextMenuStrip.Dispose();
+            if (_trayFont != null) _trayFont.Dispose();
+            if (_tray.Icon != null && _tray.Icon != SystemIcons.Application) _tray.Icon.Dispose();
             try { if (_tray != null) { _tray.Visible = false; _tray.Dispose(); } } catch (Exception) { }
-            try { if (_settings != null && !_settings.IsDisposed) _settings.Close(); } catch (Exception) { }
             try { if (Bridge != null) Bridge.Dispose(); } catch (Exception) { }
             try { if (_button != null && !_button.IsDisposed) _button.Close(); } catch (Exception) { }
             try { if (Bubble != null && !Bubble.IsDisposed) Bubble.Close(); } catch (Exception) { }

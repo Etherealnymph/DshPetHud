@@ -16,5 +16,8 @@
   "buttonAnchorY": 0.88,
   "buttonOffsetX": -96,
   "buttonScale": 1,
-  "dshLauncher": ""
+  "dshLauncher": "",
+  "theme": "system",
+  "textSize": 14,
+  "windowSize": 1
 }

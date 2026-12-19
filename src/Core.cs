@@ -2,7 +2,6 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
-using System.Net;
 using System.Text;
 using System.Threading;
 
@@ -38,7 +37,10 @@ namespace DshPetHud
                     try
                     {
                         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(targets[i]));
-                        File.AppendAllText(targets[i], line, new UTF8Encoding(true));
+                        FileInfo log = new FileInfo(targets[i]);
+                        if (log.Exists && log.Length > 256 * 1024)
+                            File.WriteAllText(targets[i], line, new UTF8Encoding(true));
+                        else File.AppendAllText(targets[i], line, new UTF8Encoding(true));
                         return;
                     }
                     catch (Exception ex)
@@ -57,6 +59,27 @@ namespace DshPetHud
     internal sealed class Config
     {
         public int Version = 1;
+        public string Theme = "system";
+        public int TextSize = 14;
+        public int WindowSize = 1;
+        public bool Dark { get; private set; }
+
+        public Config Copy() { return (Config)MemberwiseClone(); }
+
+        public void RefreshTheme()
+        {
+            Dark = Theme == "dark";
+            if (Theme != "system") return;
+            try
+            {
+                object light = Microsoft.Win32.Registry.GetValue(
+                    @"HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+                    "AppsUseLightTheme", 1);
+                Dark = light != null && Convert.ToInt32(light) == 0;
+            }
+            catch (Exception) { Dark = false; }
+        }
+
         public string PetFolder = "";
         public string TitleHint = "";
         public double AnchorX = 0.50;
@@ -107,7 +130,7 @@ namespace DshPetHud
 
             // 规则（保持稳定，别来回切）：
             //   1. 程序目录已有 config.json 且可写  -> 就用它（便携模式）
-            //   2. 否则 %LOCALAPPDATA% 可写         -> 用它（有更新的一份就从便携搬过来）
+            //   2. 否则 %LOCALAPPDATA% 可写         -> 用它（已有配置时保留原值）
             //   3. 都不行                            -> 兜底用程序目录
             if (File.Exists(portable) && CanWriteDir(AppDomain.CurrentDomain.BaseDirectory))
                 return portable;
@@ -116,12 +139,7 @@ namespace DshPetHud
             {
                 try
                 {
-                    if (File.Exists(portable))
-                    {
-                        bool takePortable = !File.Exists(primary)
-                            || File.GetLastWriteTimeUtc(portable) > File.GetLastWriteTimeUtc(primary);
-                        if (takePortable) File.Copy(portable, primary, true);
-                    }
+                    if (File.Exists(portable) && !File.Exists(primary)) File.Copy(portable, primary);
                 }
                 catch (Exception) { }
                 return primary;
@@ -141,9 +159,8 @@ namespace DshPetHud
             try
             {
                 Directory.CreateDirectory(dir);
-                string probe = Path.Combine(dir, ".writetest");
-                File.WriteAllText(probe, "1");
-                File.Delete(probe);
+                string probe = Path.Combine(dir, Path.GetRandomFileName());
+                using (File.Create(probe, 1, FileOptions.DeleteOnClose)) { }
                 return true;
             }
             catch (Exception)
@@ -155,11 +172,15 @@ namespace DshPetHud
         public static Config Load()
         {
             Config cfg = new Config();
+            cfg.RefreshTheme();
             try
             {
                 if (!File.Exists(FilePath)) return cfg;
                 object root = Json.Parse(File.ReadAllText(FilePath, Encoding.UTF8));
                 if (root == null) return cfg;
+                cfg.Theme = Json.Str(root, "theme", "system");
+                cfg.TextSize = (int)Json.Num(root, "textSize", 14);
+                cfg.WindowSize = (int)Json.Num(root, "windowSize", 1);
                 cfg.Version = (int)Json.Num(root, "version", 1);
                 cfg.PetFolder = Json.Str(root, "petFolder", "");
                 cfg.TitleHint = Json.Str(root, "titleHint", "");
@@ -184,11 +205,15 @@ namespace DshPetHud
                 // 配置损坏就当作默认值，绝不因为配置问题启动失败
             }
             cfg.Normalize();
+            cfg.RefreshTheme();
             return cfg;
         }
 
         public void Normalize()
         {
+            if (Theme != "light" && Theme != "dark") Theme = "system";
+            if (TextSize != 12 && TextSize != 16) TextSize = 14;
+            if (WindowSize < 0 || WindowSize > 2) WindowSize = 1;
             if (AnchorX < 0.05 || AnchorX > 0.95) AnchorX = 0.50;
             if (AnchorY < 0.10 || AnchorY > 0.99) AnchorY = Below ? 0.96 : 0.46;
             if (Scale < 0.6 || Scale > 2.0) Scale = 1.0;
@@ -200,13 +225,16 @@ namespace DshPetHud
             if (TitleHint == null) TitleHint = "";
         }
 
-        public void Save()
+        public bool Save()
         {
             try
             {
-                Directory.CreateDirectory(Dir);
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                 StringBuilder sb = new StringBuilder();
                 sb.Append("{\n");
+                sb.Append("  \"theme\": ").Append(Json.Quote(Theme)).Append(",\n");
+                sb.Append("  \"textSize\": ").Append(TextSize).Append(",\n");
+                sb.Append("  \"windowSize\": ").Append(WindowSize).Append(",\n");
                 sb.Append("  \"version\": ").Append(Version).Append(",\n");
                 sb.Append("  \"petFolder\": ").Append(Json.Quote(PetFolder)).Append(",\n");
                 sb.Append("  \"titleHint\": ").Append(Json.Quote(TitleHint)).Append(",\n");
@@ -226,12 +254,15 @@ namespace DshPetHud
                 sb.Append("  \"buttonScale\": ").Append(ButtonScale.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)).Append(",\n");
                 sb.Append("  \"dshLauncher\": ").Append(Json.Quote(DshLauncher)).Append("\n");
                 sb.Append("}\n");
-                File.WriteAllText(FilePath, sb.ToString(), new UTF8Encoding(false));
-                Log.Write("cfg: saved -> " + FilePath);
+                string next = FilePath + ".tmp";
+                File.WriteAllText(next, sb.ToString(), new UTF8Encoding(false));
+                if (File.Exists(FilePath)) File.Replace(next, FilePath, null);
+                else File.Move(next, FilePath);
+                return true;
             }
             catch (Exception)
             {
-                // 保存失败不影响运行
+                return false;
             }
         }
     }
@@ -239,7 +270,26 @@ namespace DshPetHud
     /// <summary>判断 DSH 的 web 进程是否还活着（不依赖端口，端口可能被改）。</summary>
     internal static class DshProcess
     {
-        private static bool _cached;
+        private static volatile bool _cached;
+        private static int _checking;
+        private static int _scheduled;
+
+        // Never run WMI on the overlay timer. Clicks still get a fresh check.
+        public static bool CachedRunning()
+        {
+            int now = Environment.TickCount;
+            if ((_scheduled == 0 || unchecked((uint)(now - _scheduled)) >= 3000)
+                && Interlocked.CompareExchange(ref _checking, 1, 0) == 0)
+            {
+                _scheduled = now;
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { Running(); }
+                    finally { Interlocked.Exchange(ref _checking, 0); }
+                });
+            }
+            return _cached;
+        }
         private static int _cachedAt;
         private static readonly object Gate = new object();
 
@@ -264,7 +314,9 @@ namespace DshPetHud
                     new System.Management.ManagementObjectSearcher(
                         "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name='node.exe'"))
                 {
-                    foreach (System.Management.ManagementBaseObject row in searcher.Get())
+                    using (System.Management.ManagementObjectCollection results = searcher.Get())
+                    foreach (System.Management.ManagementBaseObject row in results)
+                    using (row)
                     {
                         string cmd = row["CommandLine"] as string;
                         if (cmd == null) continue;
@@ -281,25 +333,10 @@ namespace DshPetHud
     }
 
     // ------------------------------------------------------------------ state
-    internal sealed class PendingItem
-    {
-        public string Kind = "";
-        public string Header = "";
-        public string Question = "";
-        public int OptionCount;
-        public int QuestionCount;
-        public bool MultiSelect;
-        public bool AllowCustom = true;
-        public List<string> Options = new List<string>();
-        public string SessionTitle = "";
-        public double Since;
-    }
-
     internal sealed class HudState
     {
         public bool Valid;
         public string Error = "";
-        public double Ts;
         public bool Online;
         public string Health = "ok";
         public int LogVersion;
@@ -309,7 +346,7 @@ namespace DshPetHud
         public int PendingQuestions;
         public int PendingApprovals;
         public string Notice = "";
-        public List<PendingItem> Pending = new List<PendingItem>();
+        public bool ApprovalFirst;
 
         public int Running { get { return Turns + Jobs; } }
         public int PendingTotal { get { return PendingQuestions + PendingApprovals; } }
@@ -322,7 +359,7 @@ namespace DshPetHud
                 object root = Json.Parse(text);
                 if (root == null) throw new FormatException("empty");
                 st.Valid = true;
-                st.Ts = Json.Num(root, "ts", 0);
+                st.ApprovalFirst = Json.Bool(root, "approvalFirst", false);
                 st.Online = Json.Bool(Json.Get(root, "dsh"), "online", false);
                 object src = Json.Get(root, "source");
                 st.Health = Json.Str(src, "health", "ok");
@@ -334,33 +371,6 @@ namespace DshPetHud
                 st.PendingQuestions = (int)Json.Num(counts, "pendingQuestions", 0);
                 st.PendingApprovals = (int)Json.Num(counts, "pendingApprovals", 0);
 
-                List<object> items = Json.AsArray(Json.Get(root, "pending"));
-                if (items != null)
-                {
-                    foreach (object raw in items)
-                    {
-                        PendingItem p = new PendingItem();
-                        p.Kind = Json.Str(raw, "kind", "");
-                        p.Header = Json.Str(raw, "header", "");
-                        p.Question = Json.Str(raw, "question", "");
-                        p.OptionCount = (int)Json.Num(raw, "optionCount", 0);
-                        p.QuestionCount = (int)Json.Num(raw, "questionCount", 0);
-                        p.SessionTitle = Json.Str(raw, "sessionTitle", "");
-                        p.Since = Json.Num(raw, "since", 0);
-                        p.MultiSelect = Json.Bool(raw, "multiSelect", false);
-                        p.AllowCustom = Json.Bool(raw, "allowCustom", true);
-                        List<object> opts = Json.AsArray(Json.Get(raw, "optionLabels"));
-                        if (opts != null)
-                        {
-                            foreach (object o in opts)
-                            {
-                                string s = o as string;
-                                if (s != null && s.Length > 0) p.Options.Add(s);
-                            }
-                        }
-                        st.Pending.Add(p);
-                    }
-                }
             }
             catch (Exception ex)
             {
@@ -399,74 +409,65 @@ namespace DshPetHud
             st.Jobs = 1;
             st.PendingQuestions = 1;
             st.PendingApprovals = 0;
-            PendingItem p = new PendingItem();
-            p.Kind = "question";
-            p.Header = "写入权限";
-            p.Question = "D 盘写入被沙箱拦截。你希望怎么处理？";
-            p.OptionCount = 3;
-            p.QuestionCount = 1;
-            p.SessionTitle = "示例会话";
-            p.AllowCustom = true;
-            p.Options.Add("我做好后申请一次升级，直接写入 D 盘原目录（推荐）");
-            p.Options.Add("全部产出放在当前工作区，我自己拷过去");
-            p.Options.Add("先改会话文件策略为完全访问");
-            st.Pending.Add(p);
             return st;
         }
     }
 
     // ------------------------------------------------------------------ bridge
     /// <summary>
-    /// 管理 node bridge.js 子进程，并轮询 http://127.0.0.1:port/state。
+    /// 订阅 bridge.js 子进程通过标准输出推送的状态摘要。
     /// bridge 退出会自动重启；连续失败会短暂退避，避免打爆 CPU。
     /// </summary>
     internal sealed class BridgeClient : IDisposable
     {
         private Process _proc;
-        private int _port;
         private Thread _thread;
-        private volatile bool _running;
         private string _script = "";
         private int _dshPort = 3080;
-        private int _generation;
+        private readonly CancellationTokenSource _stop = new CancellationTokenSource();
 
         public event Action<HudState> StateArrived;
-        public string Status = "未启动";
-        public bool Started { get { return _port > 0; } }
+        public volatile string Status = "未启动";
 
         public static string FindNode()
         {
             string[] candidates = new string[]
             {
-                "node.exe",
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), @"nodejs\node.exe"),
                 Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"nodejs\node.exe"),
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\nodejs\node.exe"),
-                @"C:\Program Files\nodejs\node.exe"
+                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Programs\nodejs\node.exe")
             };
             foreach (string c in candidates)
             {
                 try
                 {
-                    if (c == "node.exe") return c;
                     if (File.Exists(c)) return c;
                 }
                 catch (Exception) { }
             }
-            return "node.exe";
+            foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
+            {
+                try
+                {
+                    string dir = folder.Trim().Trim('"');
+                    if (!Path.IsPathRooted(dir)) continue;
+                    string file = Path.Combine(dir, "node.exe");
+                    if (File.Exists(file)) return file;
+                }
+                catch (Exception) { }
+            }
+            return null;
         }
 
-        public bool Start(string scriptPath, int dshPort)
+        public void Start(string scriptPath, int dshPort)
         {
             _script = scriptPath;
             _dshPort = dshPort;
-            if (!Launch()) return false;
-            _running = true;
-            _thread = new Thread(PollLoop);
+            Status = "正在连接…";
+            _thread = new Thread(StreamLoop);
             _thread.IsBackground = true;
-            _thread.Name = "bridge-poll";
+            _thread.Name = "bridge-stream";
             _thread.Start();
-            return true;
         }
 
         private bool Launch()
@@ -475,11 +476,16 @@ namespace DshPetHud
             {
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = FindNode();
-                Log.Write("bridge: launching " + psi.FileName + " \"" + _script + "\" (dshPort=" + _dshPort + ")");
-                psi.Arguments = "\"" + _script + "\" --port 0 --web-port " + _dshPort;
+                if (String.IsNullOrEmpty(psi.FileName))
+                {
+                    Status = "请安装 Node.js 24 或更高版本";
+                    return false;
+                }
+                psi.Arguments = "\"" + _script + "\" --stream --web-port " + _dshPort;
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 psi.RedirectStandardOutput = true;
+                psi.RedirectStandardInput = true;
                 psi.RedirectStandardError = true;
                 psi.StandardOutputEncoding = Encoding.UTF8;
                 psi.StandardErrorEncoding = Encoding.UTF8;
@@ -488,22 +494,8 @@ namespace DshPetHud
                 _proc = Process.Start(psi);
                 if (_proc == null) { Status = "无法启动 node"; return false; }
 
-                string line = _proc.StandardOutput.ReadLine();
-                if (line == null)
-                {
-                    Status = "bridge 无输出（node 是否可用？）";
-                    return false;
-                }
-                object info = Json.Parse(line);
-                int port = (int)Json.Num(info, "port", 0);
-                if (port <= 0)
-                {
-                    Status = "bridge 端口解析失败";
-                    return false;
-                }
-                _port = port;
-                Status = "已连接 127.0.0.1:" + port;
-                Log.Write("bridge: listening on " + port);
+                _proc.BeginErrorReadLine();
+                Status = "正在读取会话…";
                 return true;
             }
             catch (Exception ex)
@@ -514,77 +506,71 @@ namespace DshPetHud
             }
         }
 
-        private void PollLoop()
+        private void StreamLoop()
         {
-            int failures = 0;
-            while (_running)
+            CancellationToken token = _stop.Token;
+            while (!token.IsCancellationRequested)
             {
                 try
                 {
-                    string text = Fetch("/state");
-                    HudState st = HudState.FromJson(text);
-                    if (st.Valid)
-                    {
-                        if (failures > 0) Log.Write("bridge: recovered after " + failures + " failures");
-                        failures = 0;
-                        if (StateArrived != null) StateArrived(st);
-                    }
-                    else
-                    {
-                        failures++;
-                    }
+                    if (Launch()) ReadStates(token);
                 }
+                catch (OperationCanceledException) { break; }
                 catch (Exception ex)
                 {
-                    failures++;
-                    if (failures == 1) Log.Write("bridge: poll failed " + ex.Message);
-                    if (StateArrived != null) StateArrived(HudState.Offline(ex.Message));
+                    Status = "连接已中断，正在重试";
+                    Log.Write("bridge: " + ex.Message);
+                    if (StateArrived != null) StateArrived(HudState.Offline(Status));
                 }
-
-                if (failures >= 8 && _running)
-                {
-                    // bridge 挂了：重启一个新的
-                    failures = 0;
-                    Restart();
-                }
-                Thread.Sleep(700);
+                finally { StopBridge(); }
+                if (token.WaitHandle.WaitOne(3000)) break;
             }
         }
 
-        private void Restart()
+        private void ReadStates(CancellationToken token)
         {
-            try { if (_proc != null && !_proc.HasExited) _proc.Kill(); } catch (Exception) { }
-            try { if (_proc != null) _proc.Dispose(); } catch (Exception) { }
-            _proc = null;
-            Thread.Sleep(500);
-            _generation++;
-            if (!Launch()) Status = "bridge 重启失败";
-        }
-
-        private string Fetch(string path)
-        {
-            int port = _port;
-            if (port <= 0) throw new InvalidOperationException("bridge 未就绪");
-            HttpWebRequest req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + path);
-            req.Proxy = null;
-            req.KeepAlive = false;
-            req.Timeout = 12000;
-            req.ReadWriteTimeout = 15000;
-            using (WebResponse resp = req.GetResponse())
-            using (Stream stream = resp.GetResponseStream())
-            using (StreamReader reader = new StreamReader(stream, Encoding.UTF8))
+            string previous = null;
+            HudState state = null;
+            while (!token.IsCancellationRequested)
             {
-                return reader.ReadToEnd();
+                var next = _proc.StandardOutput.ReadLineAsync();
+                if (!next.Wait(15000, token)) throw new TimeoutException("bridge timeout");
+                string line = next.Result;
+                if (line == null) throw new EndOfStreamException("bridge exited");
+                if (line != previous)
+                {
+                    state = HudState.FromJson(line);
+                    if (!state.Valid) throw new InvalidDataException("invalid bridge message");
+                    previous = line;
+                    Status = "已连接 · 本地数据流";
+                }
+                if (StateArrived != null) StateArrived(state);
             }
+        }
+
+        // The worker owns the process. Closing stdin gives the bridge a chance
+        // to flush its cache and close its watcher on a normal exit.
+        private void StopBridge()
+        {
+            Process child = _proc;
+            _proc = null;
+            if (child == null) return;
+            try
+            {
+                if (!child.HasExited)
+                {
+                    child.StandardInput.Close();
+                    if (!child.WaitForExit(1200)) child.Kill();
+                }
+            }
+            catch (Exception) { }
+            finally { child.Dispose(); }
         }
 
         public void Dispose()
         {
-            _running = false;
-            try { if (_thread != null) _thread.Join(500); } catch (Exception) { }
-            try { if (_proc != null && !_proc.HasExited) _proc.Kill(); } catch (Exception) { }
-            try { if (_proc != null) _proc.Dispose(); } catch (Exception) { }
-            _proc = null;
+            _stop.Cancel();
+            if (_thread == null || _thread.Join(1700)) _stop.Dispose();
         }
     }
 }

@@ -6,7 +6,7 @@
  *   - 对话数（session 数量）
  *   - 正在进行的回合 / 后台任务
  *   - 需要用户回答的提问（ask_user_question）与权限审批
- * 通过 http://127.0.0.1:<port>/state 提供给桌宠气泡覆盖层。
+ * 桌宠订阅标准输出上的状态摘要。独立启动时也可提供本地 HTTP 接口。
  *
  * 设计要点（应对 DSH 更新）：
  *   - 只依赖 $DSH_HOME/sessions/<workspace>/<session>/session.vN.jsonl(.zstd) 目录约定；
@@ -17,6 +17,7 @@
  *
  * 用法:
  *   node bridge.js                # 启动 HTTP 服务（端口随机，stdout 打印 {"event":"listening","port":N}）
+ *   node bridge.js --stream      # 只向父进程推送摘要，不监听端口
  *   node bridge.js --port 8765    # 固定端口
  *   node bridge.js --once         # 打印一次状态 JSON 后退出
  *   node bridge.js --dump         # 打印人类可读摘要
@@ -27,7 +28,6 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
-const http = require('http');
 const zlib = require('zlib');
 const net = require('net');
 
@@ -45,6 +45,8 @@ const DSH_WEB_PORT = parseInt(argValue('--web-port', '3080'), 10) || 3080;
 const ONCE = argv.includes('--once');
 const DUMP = argv.includes('--dump');
 const NO_CACHE = argv.includes('--no-cache');
+const STREAM = argv.includes('--stream');
+const SUMMARY = STREAM || argv.includes('--summary');
 
 // 陈旧阈值：长时间没有活动的回合/任务视为已死，避免崩溃会话一直显示“进行中”。
 const TURN_STALE_MS = 15 * 60 * 1000;
@@ -143,12 +145,13 @@ function applyEvent(st, ev) {
   switch (type) {
     case 'session':
       if (typeof ev.id === 'string') st.id = ev.id;
-      if (typeof ev.cwd === 'string') st.cwd = ev.cwd;
+      if (!SUMMARY && typeof ev.cwd === 'string') st.cwd = ev.cwd;
       if (typeof ev.createdAt === 'number') st.createdAt = ev.createdAt;
       if (typeof ev.delegationDepth === 'number') st.delegationDepth = ev.delegationDepth;
       if (typeof ev.version === 'number') st.version = ev.version;
       break;
     case 'session/title': {
+      if (SUMMARY) break;
       const t = titleFromEvent(ev);
       if (t) st.title = t;
       break;
@@ -163,7 +166,7 @@ function applyEvent(st, ev) {
       if (d.jobId) {
         st.jobs.set(d.jobId, {
           id: d.jobId,
-          label: typeof d.label === 'string' ? d.label : '',
+          label: !SUMMARY && typeof d.label === 'string' ? d.label : '',
           kind: typeof d.kind === 'string' ? d.kind : '',
           since: typeof d.startedAt === 'number' ? d.startedAt : (ev.time || Date.now()),
         });
@@ -177,7 +180,7 @@ function applyEvent(st, ev) {
         st.approvals.set(d.id, {
           id: d.id,
           toolName: typeof d.toolName === 'string' ? d.toolName : '',
-          reason: typeof d.reason === 'string' ? d.reason : '',
+          reason: !SUMMARY && typeof d.reason === 'string' ? d.reason : '',
           since: ev.time || Date.now(),
         });
       }
@@ -189,7 +192,7 @@ function applyEvent(st, ev) {
       if (d.name === 'ask_user_question' && d.callId) {
         st.asks.set(d.callId, {
           callId: d.callId,
-          questions: normalizeQuestions(toolArgs(d)),
+          questions: SUMMARY ? [] : normalizeQuestions(toolArgs(d)),
           pending: false,
           since: ev.time || Date.now(),
         });
@@ -232,45 +235,71 @@ function foldText(st, text) {
   }
 }
 
-/**
- * Decode as many complete zstd frames as possible from the start of `buf`.
- * Returns the number of bytes consumed (always ends on a frame boundary).
- */
-function decodeChunk(st, buf) {
-  const starts = [];
-  let p = 0;
-  while ((p = buf.indexOf(ZSTD_MAGIC, p)) !== -1) {
-    starts.push(p);
-    p += 4;
-  }
-  if (starts.length === 0) return 0;
-  const base = starts[0];              // resync if the offset was not on a boundary
-  let consumed = 0;
-  for (let i = 0; i < starts.length; i++) {
-    const start = starts[i];
-    const end = i + 1 < starts.length ? starts[i + 1] : buf.length;
-    try {
-      const txt = zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8');
-      foldText(st, txt);
-      consumed = end;
-    } catch (err) {
-      if (i === starts.length - 1) break;   // trailing partial frame: keep for next poll
-      consumed = end;                        // corrupt middle frame: skip it
+// Node can return a decoded prefix for a truncated frame. Walk only the
+// envelope (RFC 8878 section 3.1.1) and leave decompression to node:zlib.
+// 0 means the writer has not finished, -1 means malformed.
+function frameEnd(buf, start) {
+  if (start + 5 > buf.length) return 0;
+  const descriptor = buf[start + 4];
+  if (descriptor & 8) return -1;
+  const single = !!(descriptor & 32);
+  const sizeFlag = descriptor >>> 6;
+  const dictionaryBytes = [0, 1, 2, 4][descriptor & 3];
+  const sizeBytes = sizeFlag ? 1 << sizeFlag : Number(single);
+  let p = start + 5 + Number(!single) + dictionaryBytes + sizeBytes;
+  while (p + 3 <= buf.length) {
+    const header = buf.readUIntLE(p, 3);
+    const type = (header >>> 1) & 3;
+    if (type === 3) return -1;
+    p += 3 + (type === 1 ? 1 : header >>> 3);
+    if (header & 1) {
+      if (descriptor & 4) p += 4;
+      return p <= buf.length ? p : 0;
     }
   }
-  return consumed === 0 ? 0 : consumed;
+  return 0;
+}
+
+function decodeChunk(st, buf) {
+  let consumed = 0;
+  let start = buf.indexOf(ZSTD_MAGIC);
+  while (start !== -1) {
+    const end = frameEnd(buf, start);
+    if (end === 0) break;
+    if (end < 0) {
+      decodeErrors++;
+      start = buf.indexOf(ZSTD_MAGIC, start + 4);
+      continue;
+    }
+    try {
+      foldText(st, zlib.zstdDecompressSync(buf.subarray(start, end)).toString('utf8'));
+    } catch (_) {
+      decodeErrors++;
+    }
+    consumed = end;
+    start = buf.indexOf(ZSTD_MAGIC, end);
+  }
+  return consumed;
 }
 
 // ---------------------------------------------------------------- state cache (disk)
 const CACHE_FILE = path.join(
   process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'),
   'DshPetHud',
-  'bridge-cache.json'
+  SUMMARY ? 'bridge-summary.json' : 'bridge-cache.json'
 );
 
 function stToJson(st) {
   const heads = Array.from(st.turnHeads).sort(function (a, b) { return a - b; }).slice(-128);
   const tails = Array.from(st.turnTails).sort(function (a, b) { return a - b; }).slice(-128);
+  if (SUMMARY) {
+    return {
+      id: st.id, version: st.version, lastTime: st.lastTime, turnHeads: heads, turnTails: tails,
+      jobs: Array.from(st.jobs.values(), ({ id, since }) => ({ id, since })),
+      approvals: Array.from(st.approvals.values(), ({ id, since }) => ({ id, since })),
+      asks: Array.from(st.asks.values(), ({ callId, since }) => ({ callId, since })),
+    };
+  }
   return {
     id: st.id, cwd: st.cwd, title: st.title, createdAt: st.createdAt,
     delegationDepth: st.delegationDepth, version: st.version,
@@ -305,11 +334,11 @@ function loadCache() {
   if (NO_CACHE) return map;
   try {
     const raw = JSON.parse(fs.readFileSync(CACHE_FILE, 'utf8'));
-    if (!raw || raw.v !== 1 || !raw.files) return map;
+    if (!raw || raw.v !== 3 || !raw.files) return map;
     for (const file of Object.keys(raw.files)) {
       const e = raw.files[file];
       if (!e || !e.st) continue;
-      map.set(file, { offset: e.offset || 0, size: e.size || 0, mtime: e.mtime || 0, st: stFromJson(e.st) });
+      map.set(file, { offset: e.offset || 0, size: e.size || 0, mtime: e.mtime || 0, ino: e.ino, tail: e.tail, st: stFromJson(e.st) });
     }
   } catch (err) { /* first run or corrupt cache */ }
   return map;
@@ -321,81 +350,180 @@ function saveCache(map) {
     fs.mkdirSync(path.dirname(CACHE_FILE), { recursive: true });
     const files = {};
     for (const [file, e] of map) {
-      files[file] = { offset: e.offset, size: e.size, mtime: e.mtime, st: stToJson(e.st) };
+      files[file] = { offset: e.offset, size: e.size, mtime: e.mtime, ino: e.ino, tail: e.tail, st: stToJson(e.st) };
     }
-    const tmp = CACHE_FILE + '.tmp';
-    fs.writeFileSync(tmp, JSON.stringify({ v: 1, files: files }));
+    const tmp = CACHE_FILE + '.' + process.pid + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ v: 3, files }));
     fs.renameSync(tmp, CACHE_FILE);
   } catch (err) { /* cache is best-effort */ }
 }
 
 // ---------------------------------------------------------------- discovery
-function listSessionFiles() {
-  const root = path.join(DSH_HOME, 'sessions');
-  const out = [];
-  let workspaces = [];
-  try { workspaces = fs.readdirSync(root); } catch (err) { return out; }
-  for (const ws of workspaces) {
-    const wsDir = path.join(root, ws);
-    let wstat;
-    try { wstat = fs.statSync(wsDir); } catch (err) { continue; }
-    if (!wstat.isDirectory()) continue;
-    let sessions = [];
-    try { sessions = fs.readdirSync(wsDir); } catch (err) { continue; }
-    for (const s of sessions) {
-      const sDir = path.join(wsDir, s);
-      let files = [];
-      try {
-        if (!fs.statSync(sDir).isDirectory()) continue;
-        files = fs.readdirSync(sDir);
-      } catch (err) { continue; }
-      let best = null;
-      for (const f of files) {
-        if (!/\.jsonl(\.zstd)?$/.test(f)) continue;
-        const full = path.join(sDir, f);
-        let fstat;
-        try { fstat = fs.statSync(full); } catch (err) { continue; }
-        if (!best || fstat.size > best.size) best = { file: full, size: fstat.size, mtime: fstat.mtimeMs };
-      }
-      if (best) {
-        out.push({ file: best.file, size: best.size, mtime: best.mtime, sessionId: s, workspace: ws });
-      }
+const sessionRoot = path.resolve(DSH_HOME, 'sessions');
+const sessions = new Map();
+// An update should not traverse closed sessions or enumerate their turn history.
+const active = new Map();
+const versions = new Map();
+const changed = new Set();
+let watcher = null;
+let notify = null;
+let rescanAt = 0;
+
+function entries(dir) {
+  try { return fs.readdirSync(dir, { withFileTypes: true }); }
+  catch (_) { return []; }
+}
+
+function refreshSession(dir) {
+  let best = null;
+  for (const item of entries(dir)) {
+    if (!item.isFile() || !/\.jsonl(\.zstd)?$/.test(item.name)) continue;
+    const file = path.join(dir, item.name);
+    let stat;
+    try { stat = fs.statSync(file); } catch (_) { continue; }
+    if (!best || stat.size > best.size) {
+      best = { file, size: stat.size, mtime: stat.mtimeMs, ino: stat.ino, sessionId: path.basename(dir) };
     }
   }
-  return out;
+  const previous = sessions.get(dir);
+  if (previous) {
+    if (best && !previous.retry && previous.file === best.file && previous.ino === best.ino &&
+        previous.size === best.size && previous.mtime === best.mtime) return;
+    decodeErrors -= previous.errors;
+    const remaining = versions.get(previous.version) - 1;
+    if (remaining) versions.set(previous.version, remaining);
+    else versions.delete(previous.version);
+    if (!best || best.file !== previous.file) {
+      cache.delete(previous.file);
+      dirty = true;
+    }
+  }
+  if (!best) {
+    active.delete(dir);
+    sessions.delete(dir);
+    return;
+  }
+  const before = decodeErrors;
+  const state = updateSession(best);
+  best.errors = decodeErrors - before;
+  best.version = state.version;
+  versions.set(best.version, (versions.get(best.version) || 0) + 1);
+  sessions.set(dir, best);
+  active.set(dir, state);
+}
+
+// Directory notifications are hints. Periodically reconcile the complete tree
+// and fall back to polling when the root does not exist or watching fails.
+function watchSessions() {
+  if (watcher || ONCE || DUMP) return;
+  try {
+    const handle = fs.watch(sessionRoot, { recursive: true, persistent: false }, (event, file) => {
+      const parts = file && file.split(path.sep);
+      if (!parts || parts.length < 2 || parts.includes('..') || changed.size > 1024) {
+        rescanAt = 0;
+      } else if (parts.length === 2 || (parts.length === 3 && /\.jsonl(\.zstd)?$/.test(parts[2]))) {
+        changed.add(path.join(sessionRoot, parts[0], parts[1]));
+      } else return;
+      if (notify) notify();
+    });
+    watcher = handle;
+    handle.on('error', () => {
+      handle.close();
+      if (watcher === handle) { watcher = null; rescanAt = 0; }
+      if (notify) notify();
+    });
+  } catch (_) { /* polling fallback */ }
+}
+
+function refreshIndex(now) {
+  if (now >= rescanAt) {
+    watchSessions();
+    rescanAt = now + (watcher ? Math.max(30000, INTERVAL) : INTERVAL);
+    sessions.clear();
+    active.clear();
+    versions.clear();
+    decodeErrors = 0;
+    for (const workspace of entries(sessionRoot)) {
+      if (!workspace.isDirectory()) continue;
+      const dir = path.join(sessionRoot, workspace.name);
+      for (const session of entries(dir)) {
+        if (session.isDirectory()) refreshSession(path.join(dir, session.name));
+      }
+    }
+    // A full pass also removes disk-cache entries from previous runs.
+    const live = new Set();
+    for (const session of sessions.values()) live.add(session.file);
+    for (const file of cache.keys()) {
+      if (!live.has(file)) { cache.delete(file); dirty = true; }
+    }
+    changed.clear();
+    return true;
+  }
+  if (!changed.size) return false;
+  for (const dir of changed) refreshSession(dir);
+  changed.clear();
+  return true;
 }
 
 // ---------------------------------------------------------------- aggregator
-const cache = loadCache();
+let cache;
 let decodeErrors = 0;
 let dirty = false;
 
 function updateSession(f) {
   let e = cache.get(f.file);
-  if (e && f.size < e.size) { e = null; cache.delete(f.file); }   // 文件被重写/压缩
+  if (e && (e.ino !== f.ino || f.size < e.size ||
+      (f.size === e.size && f.mtime !== e.mtime))) e = null;
+  if (e && f.size === e.size && e.mtime === f.mtime) {
+    if (e.offset < f.size) decodeErrors++;
+    return e.st;
+  }
   if (!e) {
-    e = { offset: 0, size: 0, mtime: 0, st: emptyState(f.sessionId) };
+    e = { offset: 0, size: 0, mtime: 0, ino: f.ino, st: emptyState(f.sessionId) };
     cache.set(f.file, e);
+    dirty = true;
   }
   if (f.size > e.offset) {
-    let buf = null;
+    // A writer can truncate and rewrite the same inode between two notifications.
+    // Recheck the last decoded bytes with the same read as the appended data.
+    const overlap = Math.min(e.offset, 64);
+    let data;
     try {
       const fd = fs.openSync(f.file, 'r');
       try {
-        const len = f.size - e.offset;
-        buf = Buffer.alloc(len);
-        const read = fs.readSync(fd, buf, 0, len, e.offset);
-        if (read < len) buf = buf.subarray(0, read);
+        const pos = e.offset - overlap;
+        data = Buffer.alloc(f.size - pos);
+        if (fs.readSync(fd, data, 0, data.length, pos) !== data.length) {
+          throw new Error('session changed during read');
+        }
       } finally {
         fs.closeSync(fd);
       }
     } catch (err) {
+      f.retry = true;
+      rescanAt = Math.min(rescanAt, Date.now() + INTERVAL);
       decodeErrors++;
       return e.st;
     }
-    if (buf && buf.length) {
-      const consumed = decodeChunk(e.st, buf);
+    if (overlap && zlib.crc32(data.subarray(0, overlap)) !== e.tail) {
+      cache.delete(f.file);
+      return updateSession(f);
+    }
+    const buf = data.subarray(overlap);
+    if (buf.length) {
+      let consumed;
+      if (f.file.endsWith('.jsonl') && !buf.subarray(0, 4).equals(ZSTD_MAGIC)) {
+        // Only advance across complete UTF-8 lines. Some writers omit the last newline.
+        const end = buf.lastIndexOf(10) + 1;
+        const tail = end < buf.length && safeJson(buf.subarray(end).toString('utf8'));
+        consumed = tail ? buf.length : end;
+        foldText(e.st, buf.subarray(0, consumed).toString('utf8'));
+      } else {
+        consumed = decodeChunk(e.st, buf);
+      }
       if (consumed > 0) {
+        const end = overlap + consumed;
+        e.tail = zlib.crc32(data.subarray(Math.max(0, end - 64), end));
         e.offset += consumed;
         dirty = true;
       }
@@ -431,19 +559,22 @@ function clip(str, n) {
   return s.slice(0, Math.max(0, n - 1)) + '…';
 }
 
+let expiresAt = Infinity;
 function buildState(now, online) {
-  const files = listSessionFiles();
+  expiresAt = Infinity;
   const running = [];
   const pending = [];
-  let sessionCount = 0;
   let turnCount = 0;
   let jobCount = 0;
   let maxVersion = 0;
+  let questions = 0;
+  let approvals = 0;
+  let latest = -Infinity;
+  let approvalFirst = false;
 
-  for (const f of files) {
-    const st = updateSession(f);
-    if (st.version > maxVersion) maxVersion = st.version;
-    sessionCount++;
+  for (const version of versions.keys()) maxVersion = Math.max(maxVersion, version);
+  for (const [dir, st] of active) {
+    const before = turnCount + jobCount + questions + approvals;
 
     // --- running turn
     let lastOpenTurn = 0;
@@ -451,8 +582,9 @@ function buildState(now, online) {
       if (!st.turnTails.has(t) && t > lastOpenTurn) lastOpenTurn = t;
     });
     if (lastOpenTurn > 0 && (now - st.lastTime) < TURN_STALE_MS) {
+      expiresAt = Math.min(expiresAt, st.lastTime + TURN_STALE_MS);
       turnCount++;
-      running.push({
+      if (!SUMMARY) running.push({
         kind: 'turn',
         id: st.id,
         sessionId: st.id,
@@ -465,7 +597,9 @@ function buildState(now, online) {
     // --- running jobs
     st.jobs.forEach(function (job) {
       if (now - job.since > JOB_STALE_MS) return;
+      expiresAt = Math.min(expiresAt, job.since + JOB_STALE_MS + 1);
       jobCount++;
+      if (SUMMARY) return;
       running.push({
         kind: 'job',
         id: job.id,
@@ -479,6 +613,10 @@ function buildState(now, online) {
     // --- waiting for the user: questions
     st.asks.forEach(function (ask) {
       if (now - ask.since > ASK_STALE_MS) return;
+      expiresAt = Math.min(expiresAt, ask.since + ASK_STALE_MS + 1);
+      questions++;
+      if (ask.since > latest) { latest = ask.since; approvalFirst = false; }
+      if (SUMMARY) return;
       const first = ask.questions[0] || { header: '', question: '', options: [] };
       pending.push({
         kind: 'question',
@@ -502,6 +640,10 @@ function buildState(now, online) {
     // --- waiting for the user: approvals
     st.approvals.forEach(function (ap) {
       if (now - ap.since > APPROVAL_STALE_MS) return;
+      expiresAt = Math.min(expiresAt, ap.since + APPROVAL_STALE_MS + 1);
+      approvals++;
+      if (ap.since > latest) { latest = ap.since; approvalFirst = true; }
+      if (SUMMARY) return;
       pending.push({
         kind: 'approval',
         id: 'approval:' + ap.id,
@@ -520,12 +662,7 @@ function buildState(now, online) {
         since: ap.since,
       });
     });
-  }
-
-  // 清掉已消失的会话
-  const live = new Set(files.map(function (f) { return f.file; }));
-  for (const key of Array.from(cache.keys())) {
-    if (!live.has(key)) { cache.delete(key); dirty = true; }
+    if (before === turnCount + jobCount + questions + approvals) active.delete(dir);
   }
 
   pending.sort(function (a, b) { return b.since - a.since; });
@@ -539,46 +676,75 @@ function buildState(now, online) {
       dshHome: DSH_HOME,
       health: decodeErrors > 0 ? 'degraded' : 'ok',
       logVersion: maxVersion,
-      files: files.length,
+      files: sessions.size,
       decodeErrors: decodeErrors,
     },
     dsh: { online: !!online, port: DSH_WEB_PORT },
     counts: {
-      sessions: sessionCount,
+      sessions: sessions.size,
       turns: turnCount,
       jobs: jobCount,
-      pendingQuestions: pending.filter(function (p) { return p.kind === 'question'; }).length,
-      pendingApprovals: pending.filter(function (p) { return p.kind === 'approval'; }).length,
-      pending: pending.length,
+      pendingQuestions: questions,
+      pendingApprovals: approvals,
+      pending: questions + approvals,
       running: turnCount + jobCount,
     },
+    approvalFirst,
     pending: pending.slice(0, 5),
     running: running.slice(0, 5),
   };
 }
 
-let onlineCache = { at: 0, value: false };
+let lastState;
+let lastProbe = 0;
+let online = false;
+let probe;
+
 async function snapshot() {
-  const now = Date.now();
-  if (now - onlineCache.at > 4000) {
-    onlineCache = { at: now, value: await dshWebOnline() };
+  const start = Date.now();
+  if (!cache) cache = loadCache();
+  if (start < lastProbe || start - lastProbe >= 4000) {
+    if (!probe) {
+      probe = dshWebOnline().then(value => {
+        online = value;
+        lastProbe = Date.now();
+        probe = null;
+      });
+    }
+    await probe;
   }
-  return buildState(now, onlineCache.value);
+  const now = Date.now();
+  if (lastState && now < lastState.ts) rescanAt = 0;
+  if (refreshIndex(now) || !lastState || now >= expiresAt) {
+    lastState = buildState(now, online);
+  }
+  if (SUMMARY) {
+    const { health, logVersion } = lastState.source;
+    return {
+      source: { health, logVersion }, dsh: { online },
+      counts: lastState.counts, approvalFirst: lastState.approvalFirst,
+    };
+  }
+  return { ...lastState, ts: now, dsh: { online, port: DSH_WEB_PORT } };
 }
 
 // ---------------------------------------------------------------- http
 function startServer() {
-  // 先预热一次（冷启动要解码很多历史日志），避免第一个请求超时。
-  const ready = snapshot().catch(function () {});
+  let ready;
 
-  const server = http.createServer(function (req, res) {
+  const server = require('http').createServer(function (req, res) {
     const url = req.url || '/';
-    if (url === '/' || url.indexOf('/state') === 0) {
+    const host = req.headers.host || '';
+    if (!/^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(host) || req.method !== 'GET') {
+      res.writeHead(403); res.end(); return;
+    }
+    if (url === '/' || url.split('?')[0] === '/state') {
       ready.then(function () { return snapshot(); }).then(function (state) {
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Cache-Control': 'no-store',
-          'Access-Control-Allow-Origin': '*',
+          'Cross-Origin-Resource-Policy': 'same-origin',
+          'X-Content-Type-Options': 'nosniff',
         });
         res.end(JSON.stringify(state));
       }).catch(function (err) {
@@ -598,18 +764,55 @@ function startServer() {
 
   server.listen(PORT, '127.0.0.1', function () {
     const addr = server.address();
-    process.stdout.write(JSON.stringify({ event: 'listening', port: addr.port, dshHome: DSH_HOME }) + '\n');
+    process.stdout.write(JSON.stringify({ event: 'listening', port: addr.port, dshHome: SUMMARY ? undefined : DSH_HOME }) + '\n');
+    ready = snapshot().catch(function () {});
     process.stderr.write('dsh-pet-hud bridge: http://127.0.0.1:' + addr.port + '/state\n');
   });
 
-  const tick = setInterval(function () { snapshot().catch(function () {}); }, INTERVAL);
-  if (tick.unref) tick.unref();
+  return server;
+}
+
+// Coalesce watcher bursts, keep at most one snapshot in flight and use
+// heartbeats for liveness even when the counts have not changed.
+function startStream() {
+  let scheduled = false;
+  let again = false;
+  let previous;
+  let sentAt = 0;
+  async function send() {
+    try {
+      const line = JSON.stringify(await snapshot());
+      const now = Date.now();
+      if (line !== previous || now < sentAt || now - sentAt >= 4000) {
+        if (!process.stdout.write(line + '\n')) {
+          await require('node:events').once(process.stdout, 'drain');
+        }
+        previous = line;
+        sentAt = now;
+      }
+    } catch (_) {
+      rescanAt = 0;
+    } finally {
+      scheduled = false;
+      if (again) { again = false; notify(); }
+    }
+  }
+  notify = () => {
+    if (scheduled) { again = true; return; }
+    scheduled = true;
+    setImmediate(send);
+  };
+  notify();
+  setInterval(notify, Math.min(INTERVAL, 1000)).unref();
+}
+
+function keepAlive(server) {
   const save = setInterval(function () { if (dirty) { dirty = false; saveCache(cache); } }, 15000);
   if (save.unref) save.unref();
 
   const shutdown = function () {
-    try { saveCache(cache); } catch (e) { /* ignore */ }
-    try { server.close(); } catch (e) { /* ignore */ }
+    if (watcher) watcher.close();
+    if (server) server.close();
     process.exit(0);
   };
   process.on('SIGINT', shutdown);
@@ -620,7 +823,7 @@ function startServer() {
 
 // ---------------------------------------------------------------- main
 (async function main() {
-  if (DUMP) {
+  if (DUMP && !SUMMARY) {
     const started = Date.now();
     const st = await snapshot();
     const c = st.counts;
@@ -638,12 +841,13 @@ function startServer() {
     if (dirty) saveCache(cache);
     return;
   }
-  if (ONCE) {
+  if (ONCE || DUMP) {
     const st = await snapshot();
     process.stdout.write(JSON.stringify(st, null, 2) + '\n');
     if (dirty) saveCache(cache);
     return;
   }
-  startServer();
-  process.on('exit', function () { try { saveCache(cache); } catch (e) { /* ignore */ } });
+  if (STREAM) startStream();
+  keepAlive(STREAM ? null : startServer());
+  process.on('exit', function () { if (dirty) saveCache(cache); });
 })();

@@ -11,7 +11,7 @@ namespace DshPetHud
     /// </summary>
     internal sealed class PetButtonForm : Form
     {
-        private readonly Config _cfg;
+        private Config _cfg;
         private Native.RECT _petRect;
         private bool _hasPet;
         private int _dpi = 96;
@@ -21,7 +21,9 @@ namespace DshPetHud
         private float _pulse;
         private float _opacity;
         private float _targetOpacity;
-        private string _paintKey = "";
+        private bool _dirty = true, _moved = true;
+        private IntPtr _petHwnd;
+        private int _lastX, _lastY;
         private bool _loggedPaint;
 
         public event Action Clicked;
@@ -52,19 +54,30 @@ namespace DshPetHud
             }
         }
 
+        public void ApplyConfig(Config cfg)
+        {
+            _cfg = cfg;
+            _dirty = _moved = true;
+        }
+
         public void SetPetWindow(IntPtr hwnd, Native.RECT rect, bool found)
         {
+            if (!_dirty && hwnd == _petHwnd && found == _hasPet && rect.Left == _petRect.Left &&
+                rect.Top == _petRect.Top && rect.Right == _petRect.Right && rect.Bottom == _petRect.Bottom) return;
+            _petHwnd = hwnd;
+            _moved = true;
             _petRect = rect;
             _hasPet = found;
             if (found)
             {
                 uint dpi = Native.GetDpiForWindow(hwnd);
-                if (dpi >= 72 && dpi <= 480) _dpi = (int)dpi;
+                if (dpi >= 72 && dpi <= 480 && dpi != _dpi) { _dpi = (int)dpi; _dirty = true; }
             }
         }
 
         public void SetState(bool online, bool starting)
         {
+            if (_online != online || _starting != starting) _dirty = true;
             _online = online;
             _starting = starting;
         }
@@ -99,8 +112,8 @@ namespace DshPetHud
                 }
                 return;
             }
-            if (m.Msg == WM_MOUSEMOVE && !_hover) { _hover = true; _paintKey = ""; }
-            else if (m.Msg == WM_MOUSELEAVE && _hover) { _hover = false; _paintKey = ""; }
+            if (m.Msg == WM_MOUSEMOVE && !_hover) { _hover = true; _dirty = true; }
+            else if (m.Msg == WM_MOUSELEAVE && _hover) { _hover = false; _dirty = true; }
             base.WndProc(ref m);
         }
 
@@ -109,6 +122,8 @@ namespace DshPetHud
             if (IsDisposed) return;
             if (!_hasPet) { if (_opacity > 0.01f) { _opacity = 0f; HideLayer(); } return; }
 
+            if (_targetOpacity != _opacity) _dirty = true;
+            if (!_dirty && !_moved && !_starting) return;
             _opacity += (_targetOpacity - _opacity) * 0.35f;
             if (Math.Abs(_targetOpacity - _opacity) < 0.01f) _opacity = _targetOpacity;
             if (_opacity < 0.02f) { HideLayer(); return; }
@@ -122,7 +137,7 @@ namespace DshPetHud
                 : _petRect.Left - size - (int)Math.Round(8 * s) + _cfg.ButtonOffsetX;
             int top = _petRect.Top + (int)Math.Round(petH * _cfg.ButtonAnchorY) - size / 2;
 
-            Rectangle screen = Screen.FromHandle(Handle).WorkingArea;
+            Rectangle screen = Screen.FromHandle(_petHwnd != IntPtr.Zero ? _petHwnd : Handle).WorkingArea;
             if (left < screen.Left + 2) left = screen.Left + 2;
             if (left + size > screen.Right - 2) left = screen.Right - 2 - size;
             if (top < screen.Top + 2) top = screen.Top + 2;
@@ -135,12 +150,19 @@ namespace DshPetHud
             }
             else _pulse = 0f;
 
-            string key = string.Format("{0}|{1}|{2}|{3}|{4}|{5}|{6}", left, top, size, _online, _starting, _hover, (int)(_pulse * 20));
-            bool animating = Math.Abs(_targetOpacity - _opacity) > 0.01f;
-            if (!animating && key == _paintKey) return;
-            _paintKey = key;
-
-            Paint(size, left, top, s);
+            if (!_dirty && !_starting)
+            {
+                if ((left == _lastX && top == _lastY) || Native.SetWindowPos(Handle, IntPtr.Zero,
+                    left, top, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_NOZORDER))
+                {
+                    _lastX = left; _lastY = top; _moved = false;
+                }
+                return;
+            }
+            PaintButton(size, left, top, s);
+            _lastX = left;
+            _lastY = top;
+            _dirty = _moved = false;
             if (!_loggedPaint)
             {
                 _loggedPaint = true;
@@ -148,7 +170,7 @@ namespace DshPetHud
             }
         }
 
-        private void Paint(int size, int left, int top, float s)
+        private void PaintButton(int size, int left, int top, float s)
         {
             using (Bitmap bmp = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (Graphics g = Graphics.FromImage(bmp))
@@ -162,6 +184,12 @@ namespace DshPetHud
                 Color ring = _starting ? Color.FromArgb((int)(150 + 100 * _pulse), 140, 195, 255)
                     : (_online ? Color.FromArgb(215, 140, 190, 255) : Color.FromArgb(245, 120, 180, 255));
 
+                if (!_cfg.Dark)
+                {
+                    fillTop = Color.White;
+                    fillBottom = _hover ? Color.FromArgb(203, 225, 255) : Color.FromArgb(230, 240, 255);
+                    if (!_starting) ring = Color.FromArgb(112, 156, 225);
+                }
                 // 外发光
                 using (Pen halo = new Pen(Color.FromArgb(_hover ? 70 : 45, 110, 160, 255), 5f * s))
                 {
@@ -178,7 +206,7 @@ namespace DshPetHud
 
                 // 图标：没开就画“播放”，开着就画“箭头”
                 float cx = size / 2f, cy = size / 2f;
-                using (SolidBrush ink = new SolidBrush(_online ? Color.FromArgb(210, 160, 195, 255) : Color.FromArgb(245, 225, 240, 255)))
+                using (SolidBrush ink = new SolidBrush(HudPalette.Accent(_cfg.Dark)))
                 {
                     if (_online)
                     {

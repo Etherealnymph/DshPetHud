@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="DshPetHud" Version="1.1.0" Language="2052" Codepage="936"
+           Manufacturer="Guanlan" UpgradeCode="0EF20339-A090-40C9-A742-792EF9286016">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             InstallPrivileges="limited" SummaryCodepage="936" />
+    <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 DshPetHud。" />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="HudIcon.ico" SourceFile="icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="HudIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Etherealnymph/DshPetHud" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="ProgramMenuFolder" />
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="Programs" Name="Programs">
+          <Directory Id="APPDIR" Name="DshPetHud">
+            <Component Id="Overlay" Guid="DC681FD1-9F4B-4C7C-905C-16337D2D8061">
+              <File Id="HudExe" Source="PetHud.exe" />
+              <File Id="HudIcon" Source="icon.ico" />
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="DSH 桌宠气泡"
+                        Target="[#HudExe]" WorkingDirectory="APPDIR" Icon="HudIcon.ico" />
+              <RemoveFolder Id="RemoveApp" On="uninstall" />
+              <RemoveFolder Id="RemovePrograms" Directory="Programs" On="uninstall" />
+              <RegistryValue Root="HKCU" Key="Software\Guanlan\DshPetHud"
+                             Name="Version" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+            </Component>
+            <Directory Id="BRIDGE" Name="bridge">
+              <Component Id="BridgeScript" Guid="C963DE49-7929-4B8D-8DBF-1C7CBEBFE4FC">
+                <File Id="BridgeJs" Source="bridge\bridge.js" />
+                <RemoveFolder Id="RemoveBridge" On="uninstall" />
+                <RegistryValue Root="HKCU" Key="Software\Guanlan\DshPetHud"
+                               Name="Bridge" Type="string" Value="[ProductVersion]" KeyPath="yes" />
+              </Component>
+            </Directory>
+          </Directory>
+        </Directory>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="DshPetHud" Level="1">
+      <ComponentRef Id="Overlay" />
+      <ComponentRef Id="BridgeScript" />
+    </Feature>
+  </Product>
+</Wix>
