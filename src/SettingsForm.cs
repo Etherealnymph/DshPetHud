@@ -63,7 +63,9 @@ namespace DshPetHud
             _cfg = config;
             _saved = config.Copy();
             _dpi = dpi;
-            Text = "DSH 桌宠气泡 · 设置";
+            BackColor = HudPalette.Background(_cfg.Dark);
+            ForeColor = HudPalette.Ink(_cfg.Dark);
+            Text = "DshPetHud · 设置";
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.None;
@@ -85,7 +87,18 @@ namespace DshPetHud
             catch (Exception) { _logo.Image = Icon.ToBitmap(); }
             _logo.SizeMode = PictureBoxSizeMode.Zoom;
             Add(this, _logo, pad, Px(17), Px(44), Px(44));
-            Label title = Caption(this, "桌宠气泡", Px(78), Px(12), w - Px(110), Px(30), "heading");
+            Label title = Caption(this, "DshPetHud", Px(78), Px(12), w - Px(319), Px(30), "heading");
+            var author = ActionButton(this, "作者  Etherealnymph  ↗", w - Px(225), Px(10), Px(203), Px(33), delegate
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                        "https://etherealnymph.github.io/web-projects/index.html") { UseShellExecute = true });
+                }
+                catch (System.ComponentModel.Win32Exception) { _feedback.Text = "请先设置默认浏览器"; }
+                catch (InvalidOperationException) { _feedback.Text = "无法打开浏览器"; }
+            });
+            author.Anchor = AnchorStyles.Right | AnchorStyles.Top;
             title.Anchor |= AnchorStyles.Right;
             _summary.Tag = "muted";
             _summary.TextAlign = ContentAlignment.MiddleLeft;

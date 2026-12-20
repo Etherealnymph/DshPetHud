@@ -6,9 +6,11 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.1.2.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.2.0")]
 [assembly: System.Reflection.AssemblyProduct("DshPetHud")]
+[assembly: System.Reflection.AssemblyCompany("Etherealnymph")]
+[assembly: System.Reflection.AssemblyTitle("DshPetHud")]
 
 namespace DshPetHud
 {
@@ -48,7 +50,7 @@ namespace DshPetHud
         public HudApp()
         {
             Cfg = Config.Load();
-            Log.Write("DSH v1.1.0");
+            Log.Write("DSH v1.1.2");
 
             Bubble = new BubbleForm(Cfg);
             Bubble.OpenDshRequested += delegate { OpenDshWindow(); };
@@ -110,7 +112,7 @@ namespace DshPetHud
         {
             _tray = new NotifyIcon();
             _tray.Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application;
-            _tray.Text = "DSH 桌宠气泡";
+            _tray.Text = "DshPetHud";
             _tray.Visible = true;
 
             ContextMenuStrip menu = new ContextMenuStrip();
@@ -221,7 +223,7 @@ namespace DshPetHud
             HudState st = LastState;
             string text;
             if (st == null || !st.Valid)
-                text = "DSH 桌宠气泡 · 等待数据";
+                text = "DshPetHud · 等待数据";
             else
                 text = string.Format("对话 {0} · 进行 {1} · 待答 {2}", st.Sessions, st.Running, st.PendingTotal);
             if (text.Length > 60) text = text.Substring(0, 60);
@@ -557,7 +559,7 @@ namespace DshPetHud
             Mutex mutex = new Mutex(true, "Global\\DshPetHud.SingleInstance", out created);
             if (!created)
             {
-                MessageBox.Show("DSH 桌宠气泡已经在运行了（看托盘图标）。", "DSH 桌宠气泡",
+                MessageBox.Show("DshPetHud已经在运行了（看托盘图标）。", "DshPetHud",
                     MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }

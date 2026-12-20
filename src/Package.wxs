@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-  <Product Id="*" Name="DshPetHud" Version="1.1.0" Language="2052" Codepage="936"
-           Manufacturer="Guanlan" UpgradeCode="0EF20339-A090-40C9-A742-792EF9286016">
+  <Product Id="*" Name="DshPetHud" Version="1.1.2" Language="2052" Codepage="936"
+           Manufacturer="Etherealnymph" UpgradeCode="0EF20339-A090-40C9-A742-792EF9286016">
     <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
              InstallPrivileges="limited" SummaryCodepage="936" />
     <MajorUpgrade DowngradeErrorMessage="已安装更高版本的 DshPetHud。" />
@@ -17,7 +17,7 @@
             <Component Id="Overlay" Guid="DC681FD1-9F4B-4C7C-905C-16337D2D8061">
               <File Id="HudExe" Source="PetHud.exe" />
               <File Id="HudIcon" Source="icon.ico" />
-              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="DSH 桌宠气泡"
+              <Shortcut Id="StartMenu" Directory="ProgramMenuFolder" Name="DshPetHud"
                         Target="[#HudExe]" WorkingDirectory="APPDIR" Icon="HudIcon.ico" />
               <RemoveFolder Id="RemoveApp" On="uninstall" />
               <RemoveFolder Id="RemovePrograms" Directory="Programs" On="uninstall" />
