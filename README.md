@@ -1,6 +1,6 @@
 # DshPetHud
 
-[安装包 1.1.2](release/DshPetHud-1.1.2.msi) · [便携版](release/DshPetHud-1.1.2.zip) · [校验文件](release/SHA256SUMS.txt)
+[安装包 1.1.3](release/DshPetHud-1.1.3.msi) · [便携版](release/DshPetHud-1.1.3.zip) · [校验文件](release/SHA256SUMS.txt)
 
 在 Windows 桌宠旁显示本机 DSH 的对话数、工作中的回合与任务，以及等待处理的提问和审批。可以配合 [DeepSeek 大肥鱼桌宠](https://github.com/RYANFFY/deepseek-dafeiyu-pet) 使用。
 
@@ -10,11 +10,11 @@ DshPetHud is a Windows companion for DeepSeek Harness. It displays session, task
 
 需要 Windows、.NET Framework 4.8、Node.js 24 或更高版本，以及已安装的 DSH 和桌宠。下载中心提供文件大小和 SHA-256 校验值。当前版本未使用 Windows 代码签名证书。
 
-- **安装版**　打开 `DshPetHud-1.1.2.msi`，安装到当前用户的程序目录，从开始菜单启动「DshPetHud」。可从 Windows「已安装的应用」卸载。
-- **便携版**　完整解压 `DshPetHud-1.1.2.zip` 到可写文件夹，运行 `PetHud.exe`。升级前保留旧的 `config.json`。请保留同目录的 `bridge` 文件夹。
+- **安装版**　打开 `DshPetHud-1.1.3.msi`，安装到当前用户的程序目录，从开始菜单启动「DshPetHud」。可从 Windows「已安装的应用」卸载。
+- **便携版**　完整解压 `DshPetHud-1.1.3.zip` 到可写文件夹，运行 `PetHud.exe`。升级前保留旧的 `config.json`。请保留同目录的 `bridge` 文件夹。
 - 两种包都默认关闭开机自启。退出前可在「连接」中取消手动开启的启动项。安装包不创建计划任务。
 
-设置窗口右上角的作者按钮会在默认浏览器打开 [Etherealnymph 主页](https://etherealnymph.github.io/web-projects/index.html)。
+1.1.3 于 2026-12-26 更新。版本号和更新日期可在「设置 → 外观」中查看。设置窗口右上角的作者按钮会在默认浏览器打开 [Etherealnymph 主页](https://etherealnymph.github.io/web-projects/index.html)。
 
 首次启动会打开设置，以后双击托盘图标进入设置。点击「保存并应用」保留选项。
 

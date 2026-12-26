@@ -290,7 +290,14 @@ namespace DshPetHud
             Choice(p, "默认窗口大小", 258, new[] { "紧凑", "标准", "宽屏" },
                 _cfg.WindowSize, v => _cfg.WindowSize = v);
             Line(p, "窗口大小将在下次打开设置时生效。", 358, "muted");
-            p.AutoScrollMinSize = new Size(0, Px(412));
+            var assembly = typeof(SettingsForm).Assembly;
+            string version = assembly.GetName().Version.ToString(3);
+            string date = "待确认";
+            foreach (System.Reflection.AssemblyMetadataAttribute field in assembly.GetCustomAttributes(
+                    typeof(System.Reflection.AssemblyMetadataAttribute), false))
+                if (field.Key == "Released-" + version) date = field.Value;
+            Line(p, "版本号  " + version + "     更新日期  " + date, 396, "muted");
+            p.AutoScrollMinSize = new Size(0, Px(448));
         }
 
         private void Preview() { if (_app != null) _app.ApplyConfigLive(); }
