@@ -6,9 +6,9 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
-[assembly: System.Reflection.AssemblyVersion("1.1.3.0")]
-[assembly: System.Reflection.AssemblyFileVersion("1.1.3.0")]
-[assembly: System.Reflection.AssemblyMetadata("Released-1.1.3", "2026-12-26")]
+[assembly: System.Reflection.AssemblyVersion("1.1.4.0")]
+[assembly: System.Reflection.AssemblyFileVersion("1.1.4.0")]
+[assembly: System.Reflection.AssemblyMetadata("Released-1.1.4", "2026-12-26")]
 [assembly: System.Reflection.AssemblyProduct("DshPetHud")]
 [assembly: System.Reflection.AssemblyCompany("Etherealnymph")]
 [assembly: System.Reflection.AssemblyTitle("DshPetHud")]
@@ -51,7 +51,7 @@ namespace DshPetHud
         public HudApp()
         {
             Cfg = Config.Load();
-            Log.Write("DSH v1.1.3");
+            Log.Write("DSH v1.1.4");
 
             Bubble = new BubbleForm(Cfg);
             Bubble.OpenDshRequested += delegate { OpenDshWindow(); };

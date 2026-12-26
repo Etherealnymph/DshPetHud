@@ -116,6 +116,10 @@ namespace DshPetHud
                 page.Anchor = AnchorStyles.Left | AnchorStyles.Right | AnchorStyles.Top | AnchorStyles.Bottom;
                 _pages[i] = page;
             }
+            var updates = ActionButton(this, "检查更新", w - Px(134), Px(81), Px(112), Px(36),
+                delegate { UpdateLauncher.Open("DshPetHud"); });
+            updates.Anchor = AnchorStyles.Right | AnchorStyles.Top;
+            updates.Name = "CheckForUpdates";
             BuildConnection(_pages[0]);
             BuildPosition(_pages[1]);
             BuildAppearance(_pages[2]);

@@ -12,7 +12,10 @@ if not exist "%CSC%" (
 )
 
 set "SRC=%~dp0"
-"%CSC%" /nologo /codepage:65001 /target:winexe /out:"%SRC%..\PetHud.exe" /win32icon:"%SRC%..\icon.ico" /optimize+ /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll "%SRC%Json.cs" "%SRC%Native.cs" "%SRC%Core.cs" "%SRC%BubbleForm.cs" "%SRC%SettingsForm.cs" "%SRC%PetButtonForm.cs" "%SRC%Program.cs"
+if not exist "%SRC%..\obj" mkdir "%SRC%..\obj"
+call "%SRC%UpdateClient\build-client.cmd" "%SRC%..\obj\UpdateAgent.exe"
+if errorlevel 1 exit /b 1
+"%CSC%" /nologo /codepage:65001 /target:winexe /out:"%SRC%..\PetHud.exe" /win32icon:"%SRC%..\icon.ico" /optimize+ /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Management.dll "/resource:%SRC%..\obj\UpdateAgent.exe,Suite.Updates" "%SRC%UpdateClient\UpdateLauncher.cs" "%SRC%Json.cs" "%SRC%Native.cs" "%SRC%Core.cs" "%SRC%BubbleForm.cs" "%SRC%SettingsForm.cs" "%SRC%PetButtonForm.cs" "%SRC%Program.cs"
 if errorlevel 1 (
   echo.
   echo [X] Build failed.
